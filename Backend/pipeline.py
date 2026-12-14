@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 app = FastAPI(
     title="YouTube Recommendation Backend",
-    description="YouTube search, MySQL caching, persisted vectors, and content-based recommendations.",
+    description="YouTube search and content-based recommendations with optional MySQL caching.",
     version="1.0.0",
 )
 
@@ -46,7 +46,9 @@ def root():
 def health():
     return {
         "status": "ok",
-        "database": "connected" if ping_database() else "disconnected",
+        "database": (
+            "connected" if ping_database() else "disconnected"
+        ) if config.DATABASE_ENABLED else "disabled",
         "youtube_api_key_configured": bool(config.YOUTUBE_API_KEY),
     }
 

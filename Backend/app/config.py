@@ -9,6 +9,9 @@ MYSQL_PORT = int(os.getenv("MYSQL_PORT", "3306"))
 MYSQL_USER = os.getenv("MYSQL_USER", "root")
 MYSQL_PASSWORD = os.getenv("MYSQL_PASSWORD", "")
 MYSQL_DATABASE = os.getenv("MYSQL_DATABASE", "youtube_recommender")
+DATABASE_ENABLED = (
+    os.getenv("DATABASE_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+)
 CACHE_TTL_HOURS = max(1, int(os.getenv("CACHE_TTL_HOURS", "24")))
 VECTOR_VERSION = os.getenv("VECTOR_VERSION", "hashing-v1")
 DEFAULT_SEARCH_RESULTS = min(50, max(1, int(os.getenv("DEFAULT_SEARCH_RESULTS", "15"))))

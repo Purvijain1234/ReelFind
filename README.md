@@ -140,7 +140,7 @@ Install or prepare the following:
 
 - [Python](https://www.python.org/downloads/) 3.10 or newer
 - [Git](https://git-scm.com/downloads)
-- [XAMPP](https://www.apachefriends.org/) or another MySQL/MariaDB server
+- XAMPP or another MySQL/MariaDB server (optional; only needed when database mode is enabled)
 - A Google Cloud project with **YouTube Data API v3** enabled and an API key
 - A modern browser
 
@@ -181,7 +181,9 @@ Folder capitalization is shown as `Backend/` and `Frontend/`; use the names that
 </details>
 
 <details open>
-<summary><strong>3. Configure MySQL with XAMPP</strong></summary>
+<summary><strong>3. (Optional) Configure MySQL with XAMPP</strong></summary>
+
+Skip this section if you want to run or deploy without a database. Set `DATABASE_ENABLED=false` in the backend environment; searches and recommendations will run without persistent caching or interaction storage.
 
 1. Open the XAMPP Control Panel.
 2. Start **MySQL**.
@@ -224,6 +226,7 @@ Open `Backend/.env` and add your own YouTube API key:
 
 ```dotenv
 YOUTUBE_API_KEY=YOUR_YOUTUBE_DATA_API_V3_KEY
+DATABASE_ENABLED=true
 MYSQL_HOST=127.0.0.1
 MYSQL_PORT=3306
 MYSQL_USER=root
@@ -282,7 +285,7 @@ The API should now be available at:
 - Health check: <http://127.0.0.1:8000/health>
 - Interactive API docs: <http://127.0.0.1:8000/docs>
 
-Confirm the health check reports that the database is connected and the YouTube API key is configured before moving on.
+With `DATABASE_ENABLED=true`, confirm the health check reports that the database is connected and the YouTube API key is configured. With `DATABASE_ENABLED=false`, the health response reports `"database": "disabled"`, which is expected.
 
 </details>
 
@@ -337,6 +340,29 @@ app.add_middleware(
 Restart Uvicorn after saving. For production, replace local origins with your actual frontend domain rather than allowing every origin.
 
 </details>
+
+## ☁️ Deploy on Render Without MySQL
+
+The backend can run without a MySQL server. With database mode disabled, search results and video metadata are kept only in a small in-memory cache, and recommendations are calculated on demand. Cache data and interaction records are not persistent; searches may use YouTube API quota again after a restart.
+
+For the FastAPI Render Web Service, configure:
+
+| Setting | Value |
+|---|---|
+| Root Directory | `Backend` |
+| Build Command | `pip install -r requirements.txt` |
+| Start Command | `uvicorn pipeline:app --host 0.0.0.0 --port $PORT` |
+
+Add these backend environment variables in Render:
+
+```text
+DATABASE_ENABLED=false
+YOUTUBE_API_KEY=<your YouTube Data API key>
+```
+
+Do not add MySQL environment variables. The backend still needs a valid YouTube API key to search. In `Backend/pipeline.py`, make sure `allow_origins` includes the exact public URL of your Render Static Site. Set `Frontend/config.js`'s `API_BASE_URL` to the public URL of the backend Web Service, then push the changes so Render redeploys both services.
+
+After deployment, `/health` should report `"database": "disabled"`; that is expected in this mode. Search and recommendations should work, but interactions will not be saved.
 
 ## 🧪 Test the Application
 

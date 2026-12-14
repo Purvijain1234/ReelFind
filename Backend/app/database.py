@@ -33,6 +33,8 @@ def db_cursor(dictionary=False):
 
 
 def ping_database():
+    if not config.DATABASE_ENABLED:
+        return False
     try:
         with db_cursor(dictionary=True) as (_, cursor):
             cursor.execute("SELECT 1 AS ok")

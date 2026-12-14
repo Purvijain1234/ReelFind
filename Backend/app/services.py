@@ -1,5 +1,6 @@
 import hashlib
 import json
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -13,6 +14,8 @@ from app.database import db_cursor
 YOUTUBE_SEARCH_URL = "https://www.googleapis.com/youtube/v3/search"
 YOUTUBE_VIDEOS_URL = "https://www.googleapis.com/youtube/v3/videos"
 HTTP_TIMEOUT = 25
+MEMORY_VIDEO_LIMIT = 500
+_VIDEO_MEMORY_CACHE: OrderedDict[str, dict] = OrderedDict()
 
 # Stateless vectorizer: saved vectors remain compatible between requests.
 VECTORIZER = HashingVectorizer(
@@ -151,6 +154,14 @@ def _enrich_videos(videos: list[dict]) -> list[dict]:
 def _save_videos(videos: list[dict]):
     if not videos:
         return
+    if not config.DATABASE_ENABLED:
+        for video in videos:
+            video_id = video["video_id"]
+            _VIDEO_MEMORY_CACHE[video_id] = video
+            _VIDEO_MEMORY_CACHE.move_to_end(video_id)
+        while len(_VIDEO_MEMORY_CACHE) > MEMORY_VIDEO_LIMIT:
+            _VIDEO_MEMORY_CACHE.popitem(last=False)
+        return
     sql = """
         INSERT INTO videos
         (video_id, title, description, tags, category_id, channel_title,
@@ -180,6 +191,12 @@ def _save_videos(videos: list[dict]):
 def _read_video_rows(video_ids: list[str]) -> list[dict]:
     if not video_ids:
         return []
+    if not config.DATABASE_ENABLED:
+        return [
+            _VIDEO_MEMORY_CACHE[video_id]
+            for video_id in video_ids
+            if video_id in _VIDEO_MEMORY_CACHE
+        ]
     placeholders = ",".join(["%s"] * len(video_ids))
     with db_cursor(dictionary=True) as (_, cursor):
         cursor.execute(
@@ -204,6 +221,8 @@ def _read_video_rows(video_ids: list[str]) -> list[dict]:
 
 
 def _get_fresh_search_cache(query_hash: str) -> list[dict] | None:
+    if not config.DATABASE_ENABLED:
+        return None
     cutoff = utcnow_naive() - timedelta(hours=config.CACHE_TTL_HOURS)
     with db_cursor(dictionary=True) as (_, cursor):
         cursor.execute("SELECT cached_at FROM search_queries WHERE query_hash=%s", (query_hash,))
@@ -247,22 +266,23 @@ def search_videos(query: str, region_code: str = "IN", language: str = "en",
     videos = _enrich_videos(videos)
     _save_videos(videos)
 
-    with db_cursor() as (_, cursor):
-        cursor.execute(
-            """INSERT INTO search_queries
-               (query_hash, query_text, region_code, relevance_language, max_results, cached_at)
-               VALUES (%s, %s, %s, %s, %s, %s)
-               ON DUPLICATE KEY UPDATE query_text=VALUES(query_text),
-                 region_code=VALUES(region_code), relevance_language=VALUES(relevance_language),
-                 max_results=VALUES(max_results), cached_at=VALUES(cached_at)""",
-            (query_hash, query, region_code, language, max_results, utcnow_naive()),
-        )
-        cursor.execute("DELETE FROM search_query_results WHERE query_hash=%s", (query_hash,))
-        for position, video in enumerate(videos, start=1):
+    if config.DATABASE_ENABLED:
+        with db_cursor() as (_, cursor):
             cursor.execute(
-                "INSERT INTO search_query_results (query_hash, video_id, position_no) VALUES (%s, %s, %s)",
-                (query_hash, video["video_id"], position),
+                """INSERT INTO search_queries
+                   (query_hash, query_text, region_code, relevance_language, max_results, cached_at)
+                   VALUES (%s, %s, %s, %s, %s, %s)
+                   ON DUPLICATE KEY UPDATE query_text=VALUES(query_text),
+                     region_code=VALUES(region_code), relevance_language=VALUES(relevance_language),
+                     max_results=VALUES(max_results), cached_at=VALUES(cached_at)""",
+                (query_hash, query, region_code, language, max_results, utcnow_naive()),
             )
+            cursor.execute("DELETE FROM search_query_results WHERE query_hash=%s", (query_hash,))
+            for position, video in enumerate(videos, start=1):
+                cursor.execute(
+                    "INSERT INTO search_query_results (query_hash, video_id, position_no) VALUES (%s, %s, %s)",
+                    (query_hash, video["video_id"], position),
+                )
     return {"query": query, "region_code": region_code, "language": language,
             "cached": False, "videos": videos}
 
@@ -299,6 +319,8 @@ def _deserialize_sparse_vector(serialized: str):
 
 
 def _get_stored_vector(video_id: str):
+    if not config.DATABASE_ENABLED:
+        return None
     with db_cursor(dictionary=True) as (_, cursor):
         cursor.execute(
             "SELECT vector_data, vector_version FROM video_vectors WHERE video_id=%s",
@@ -317,6 +339,8 @@ def _get_stored_vector(video_id: str):
 
 
 def _save_vector(video_id: str, vector):
+    if not config.DATABASE_ENABLED:
+        return
     with db_cursor() as (_, cursor):
         cursor.execute(
             """INSERT INTO video_vectors (video_id, vector_data, vector_version, updated_at)
@@ -345,6 +369,8 @@ def get_or_create_vectors(videos: list[dict]):
 
 
 def _get_cached_recommendations(source_video_id: str, query_hash: str) -> list[dict] | None:
+    if not config.DATABASE_ENABLED:
+        return None
     cutoff = utcnow_naive() - timedelta(hours=config.CACHE_TTL_HOURS)
     with db_cursor(dictionary=True) as (_, cursor):
         cursor.execute(
@@ -413,19 +439,20 @@ def recommend_from_search(source_video_id: str, query: str, region_code: str = "
         ranked.append((video, score))
     ranked.sort(key=lambda item: item[1], reverse=True)
 
-    now = utcnow_naive()
-    with db_cursor() as (_, cursor):
-        cursor.execute(
-            "DELETE FROM recommendation_cache WHERE source_video_id=%s AND query_hash=%s",
-            (source_video_id, query_hash),
-        )
-        for rank, (video, score) in enumerate(ranked, start=1):
+    if config.DATABASE_ENABLED:
+        now = utcnow_naive()
+        with db_cursor() as (_, cursor):
             cursor.execute(
-                """INSERT INTO recommendation_cache
-                   (source_video_id, query_hash, recommended_video_id, score, rank_position, cached_at)
-                   VALUES (%s, %s, %s, %s, %s, %s)""",
-                (source_video_id, query_hash, video["video_id"], score, rank, now),
+                "DELETE FROM recommendation_cache WHERE source_video_id=%s AND query_hash=%s",
+                (source_video_id, query_hash),
             )
+            for rank, (video, score) in enumerate(ranked, start=1):
+                cursor.execute(
+                    """INSERT INTO recommendation_cache
+                       (source_video_id, query_hash, recommended_video_id, score, rank_position, cached_at)
+                       VALUES (%s, %s, %s, %s, %s, %s)""",
+                    (source_video_id, query_hash, video["video_id"], score, rank, now),
+                )
 
     recommendations = [
         {**video, "similarity_score": round(score, 4), "rank": rank}
@@ -442,6 +469,13 @@ def record_interaction(video_id: str, interaction_type: str, user_id: str | None
         raise ValueError(f"interaction_type must be one of: {', '.join(sorted(allowed))}")
     if watch_duration_seconds is not None and watch_duration_seconds < 0:
         raise ValueError("watch_duration_seconds cannot be negative")
+    if not config.DATABASE_ENABLED:
+        return {
+            "saved": False,
+            "message": "Database is disabled; interactions are not persisted.",
+            "video_id": video_id,
+            "interaction_type": interaction_type,
+        }
     with db_cursor() as (_, cursor):
         cursor.execute("SELECT video_id FROM videos WHERE video_id=%s", (video_id,))
         if not cursor.fetchone():
