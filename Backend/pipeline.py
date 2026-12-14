@@ -23,6 +23,7 @@ app.add_middleware(
         "http://localhost:5500",
         "http://127.0.0.1:5500",
         "https://reelfind-skc7.onrender.com",
+        "https://reel-find-skc7.onrender.com",
     ],
     allow_credentials=True,
     allow_methods=["*"],
